@@ -1,0 +1,7 @@
+<settings>
+    <!-- Do not put the TV in standby when Kodi stops: the board is often
+         powered by the TV's USB port, so it would switch itself off.
+         The soundbar is woken by cec-audio-system-on, not by Kodi: Kodi's
+         AVR options interfered with the remote keys on the Samsung TV. -->
+    <setting id="standby_devices" value="231"/>
+</settings>

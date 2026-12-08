@@ -1,0 +1,15 @@
+<settings version="2">
+    <!-- Start on live TV, in the channel list -->
+    <setting id="lookandfeel.startupaction">1</setting>
+    <setting id="lookandfeel.startupwindow">10700</setting>
+    <!-- Hardware decoding through DRM PRIME (Rockchip MPP), direct to plane -->
+    <setting id="videoplayer.useprimedecoder">true</setting>
+    <setting id="videoplayer.useprimerenderer">0</setting>
+    <!-- Channel numbers from the IPTV playlist -->
+    <setting id="pvrmanager.usebackendchannelnumbers">true</setting>
+    <!-- Kodi rejects the whole file, and starts from the defaults, when
+         either of these sections is missing (CViewStateSettings::Load,
+         CDisplaySettings::Load) -->
+    <resolutions />
+    <viewstates />
+</settings>
