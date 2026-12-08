@@ -1,0 +1,63 @@
+From: Giuseppe Fabiano <gfabiano40@gmail.com>
+Subject: [PATCH] windowing/gbm: retry atomic DRM until a connector is found
+
+On a board powered from the TV's USB port, Kodi starts while the TV is
+still bringing up its HDMI input: for a few seconds the hotplug signal
+toggles and DDC reads fail, CDRMUtils::FindConnector() finds no connected
+connector, atomic DRM initialisation fails and Kodi falls back to legacy
+DRM at once. On the ROCK 2F (Rockchip RK3528) legacy DRM shows nothing
+and later aborts ("failed to create egl sync fence").
+
+Retry atomic DRM every 500 ms for up to 10 s before falling back.
+
+Signed-off-by: Giuseppe Fabiano <gfabiano40@gmail.com>
+---
+--- a/xbmc/windowing/gbm/WinSystemGbm.cpp	2026-12-09 00:13:13.979388621 +0100
++++ b/xbmc/windowing/gbm/WinSystemGbm.cpp	2026-12-09 00:13:13.994388628 +0100
+@@ -25,6 +25,7 @@
+ #include "utils/DisplayInfo.h"
+ #include "utils/Map.h"
+ #include "utils/StringUtils.h"
++#include "utils/XTimeUtils.h"
+ #include "utils/log.h"
+ #include "windowing/GraphicContext.h"
+ 
+@@ -107,12 +108,35 @@
+     return false;
+   }
+ 
+-  m_DRM = std::make_shared<CDRMAtomic>();
++  // When the board is powered by the TV, Kodi can start while the TV is still
++  // bringing up its HDMI input: hotplug and DDC are unreliable for a few
++  // seconds and no connected connector is found. Retry atomic DRM until the
++  // connector is there instead of falling back to legacy DRM at once.
++  using namespace std::chrono_literals;
++  constexpr int atomicAttempts = 20;
++  constexpr auto atomicRetryDelay = 500ms;
+ 
+-  if (!m_DRM->InitDrm())
++  bool atomic = false;
++  for (int attempt = 1; attempt <= atomicAttempts; attempt++)
+   {
+-    CLog::Log(LOGERROR, "CWinSystemGbm::{} - failed to initialize Atomic DRM", __FUNCTION__);
++    m_DRM = std::make_shared<CDRMAtomic>();
++    if (m_DRM->InitDrm())
++    {
++      atomic = true;
++      break;
++    }
+     m_DRM.reset();
++    if (attempt < atomicAttempts)
++    {
++      CLog::Log(LOGINFO, "CWinSystemGbm::{} - atomic DRM not ready (attempt {}/{}), retrying",
++                __FUNCTION__, attempt, atomicAttempts);
++      KODI::TIME::Sleep(atomicRetryDelay);
++    }
++  }
++
++  if (!atomic)
++  {
++    CLog::Log(LOGERROR, "CWinSystemGbm::{} - failed to initialize Atomic DRM", __FUNCTION__);
+ 
+     m_DRM = std::make_shared<CDRMLegacy>();
+ 
