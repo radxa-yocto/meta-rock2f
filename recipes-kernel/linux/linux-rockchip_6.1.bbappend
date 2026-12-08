@@ -1,7 +1,7 @@
 FILESEXTRAPATHS:prepend := "${THISDIR}/linux-rockchip:"
 
 SRC_URI = " \
-    git://codeberg.org/gfabiano/linux-rockchip.git;protocol=https;branch=rk-6.1-rkr5.1_gfabiano;depth=1; \
+    git://github.com/radxa-yocto/linux-rockchip.git;protocol=https;branch=rk-6.1-rkr5.1_gfabiano;depth=1; \
     file://${THISDIR}/files/cgroups.cfg \
     file://kodi-custom.cfg \
 "
