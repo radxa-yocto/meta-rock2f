@@ -33,17 +33,24 @@ libCEC master Simplink behaviour. Variants for A/B runs:
 | `--activate` | become active source as soon as the address is held |
 | `--no-simplink` | abort vendor commands (previous behaviour, baseline) |
 | `--no-passthrough` | let the kernel answer version, PA, vendor id, OSD name |
-| `--tx-gap MS` | pause after each completed transmit (default 50, `0` = back-to-back) |
+| `--tx-gap MS` | extra pause after each completed frame (default 0) |
+| `--no-tx-retry` | do not resend frames that failed while the TV held the bus |
 
-## Back-to-back transmits fail on RK3528
+## Transmits fail while the TV holds the bus (RK3528)
 
-On the ROCK 2F a frame sent right after another frame from the board fails
-with `ERROR|MAX_RETRIES` within a few ms, while frames sent after something
-was received go through. The CEC core uses the "next transfer" signal free
-time for the second frame, which dw-hdmi-cec maps to `CEC_CTRL_IMMED`. The
-first test lost the Simplink `ACK init` (`89 02 05`) this way, right after the
-power status report. The program therefore sends one frame at a time with a
-pause (`--tx-gap`); if frames still fail, the driver needs fixing.
+On the ROCK 2F a frame started while the TV is sending fails with
+`ERROR|MAX_RETRIES` within ~1 ms: the DW-HDMI CEC controller does not wait for
+the bus, and the kernel spends its 4 attempts while the TV is still talking.
+After a frame from the board the TV takes the bus first (5 bit periods against
+the board's 7), so the second of two replies collides almost every time. That
+is how the Simplink `ACK init` (`89 02 05`) was lost in the first tests.
+
+The program sends one frame at a time and resends a frame that failed this way
+once the TV's frame has been received, up to 5 times (`--no-tx-retry` turns it
+off). Kodi/libCEC have no such workaround: the driver needs fixing.
+
+`test/fakecec.c` with `FAKE_TIMED=1` replays a real log with its timing and
+reproduces these failures.
 
 ## What to test and send back
 

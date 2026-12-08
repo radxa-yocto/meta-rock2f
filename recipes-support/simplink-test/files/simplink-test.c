@@ -61,7 +61,9 @@
 #define RECONF_MAX_MS           60000
 #define RECONF_MAX_ATTEMPTS     8
 #define TX_QUEUE_LEN            32
-#define TX_GAP_DEFAULT_MS       50
+#define TX_GAP_DEFAULT_MS       0
+#define TX_RETRIES              5   /* our retries after the kernel gave up */
+#define TX_BUS_WAIT_MS          150 /* max wait for the bus after a failed frame */
 
 struct options {
 	const char *device;
@@ -77,11 +79,13 @@ struct options {
 	bool activate;
 	bool keep;
 	int tx_gap_ms;         /* pause after each completed transmit, 0 = none */
+	bool tx_retry;         /* resend frames that failed while the bus was busy */
 };
 
 struct pending_tx {
 	struct cec_msg msg;
 	char why[64];
+	int retries;
 };
 
 struct state {
@@ -113,10 +117,12 @@ struct state {
 	struct pending_tx txq[TX_QUEUE_LEN];
 	unsigned txq_len;
 	bool tx_inflight;
+	struct pending_tx tx_current;   /* the frame in flight */
 	int64_t tx_ready_ms;
+	int64_t tx_bus_wait_until_ms;   /* waiting for the bus after an error */
 
 	/* counters */
-	unsigned rx, tx_queued, tx_ok, tx_failed, tx_suppressed;
+	unsigned rx, tx_queued, tx_ok, tx_failed, tx_suppressed, tx_retried;
 	unsigned keys[256];
 	unsigned vendor_buttons;
 };
@@ -403,8 +409,10 @@ static void tx_status_str(char *buf, size_t sz, uint8_t s)
 
 /* -------------------------------------------------------------- transmit */
 
-static void tx_submit(struct state *s, struct cec_msg *m, const char *why)
+static void tx_submit(struct state *s, struct cec_msg *m, const char *why, int retries)
 {
+	struct cec_msg copy = *m;
+
 	char hex[64], desc[128];
 
 	fmt_hex(hex, sizeof(hex), m->msg, m->len);
@@ -421,25 +429,62 @@ static void tx_submit(struct state *s, struct cec_msg *m, const char *why)
 	}
 	s->tx_queued++;
 	s->tx_inflight = true;
+	s->tx_current.msg = copy;
+	snprintf(s->tx_current.why, sizeof(s->tx_current.why), "%s", why);
+	s->tx_current.retries = retries;
 	logmsg("TX", "%s  %s (%s) seq=%u", hex, desc, why, m->sequence);
 }
 
 /*
- * With --tx-gap, frames are sent one at a time, each after the previous one
- * completed plus a pause: back-to-back frames from this adapter fail with
- * ERROR on the RK3528 DW-HDMI CEC (kernel "next transfer" signal free time).
+ * Frames are sent one at a time, each after the previous one completed (plus
+ * --tx-gap). The RK3528 DW-HDMI CEC does not wait when another initiator
+ * holds the bus: the frame fails with ERROR within ~1 ms and the kernel spends
+ * all its attempts while the TV is still talking. A frame that failed that way
+ * goes back to the head of the queue and is sent again once the TV's frame
+ * has been received (the bus is free), or after TX_BUS_WAIT_MS.
  */
 static void tx_pump(struct state *s)
 {
 	struct pending_tx p;
+	int64_t now = now_ms();
 
-	if (s->tx_inflight || !s->txq_len || now_ms() < s->tx_ready_ms)
+	if (s->tx_inflight || !s->txq_len || now < s->tx_ready_ms)
 		return;
+	if (s->tx_bus_wait_until_ms) {
+		if (now < s->tx_bus_wait_until_ms)
+			return;
+		logmsg("TX--", "no frame received within %d ms, retrying anyway",
+		       TX_BUS_WAIT_MS);
+		s->tx_bus_wait_until_ms = 0;
+	}
 	p = s->txq[0];
 	memmove(s->txq, s->txq + 1, --s->txq_len * sizeof(s->txq[0]));
 	/* the logical address may have changed while the frame waited */
 	p.msg.msg[0] = (uint8_t)((s->la << 4) | (p.msg.msg[0] & 0xf));
-	tx_submit(s, &p.msg, p.why);
+	tx_submit(s, &p.msg, p.why, p.retries);
+}
+
+/* A received frame ended: the bus is free again */
+static void tx_bus_free(struct state *s)
+{
+	if (s->tx_bus_wait_until_ms) {
+		s->tx_bus_wait_until_ms = 0;
+		s->tx_ready_ms = 0;
+	}
+}
+
+static void tx_retry_after_bus(struct state *s)
+{
+	if (s->txq_len == TX_QUEUE_LEN)
+		s->txq_len--; /* drop the newest to make room */
+	memmove(s->txq + 1, s->txq, s->txq_len * sizeof(s->txq[0]));
+	s->txq[0] = s->tx_current;
+	s->txq[0].retries++;
+	s->txq_len++;
+	s->tx_retried++;
+	s->tx_bus_wait_until_ms = now_ms() + TX_BUS_WAIT_MS;
+	logmsg("TXRTY", "retry %d/%d when the bus is free: %s", s->txq[0].retries,
+	       TX_RETRIES, s->txq[0].why);
 }
 
 static void tx_flush(struct state *s, const char *why)
@@ -449,6 +494,7 @@ static void tx_flush(struct state *s, const char *why)
 	s->tx_suppressed += s->txq_len;
 	s->txq_len = 0;
 	s->tx_inflight = false;
+	s->tx_bus_wait_until_ms = 0;
 }
 
 static void tx(struct state *s, uint8_t dest, const char *why,
@@ -463,8 +509,8 @@ static void tx(struct state *s, uint8_t dest, const char *why,
 	m.msg[0] = (uint8_t)((s->la << 4) | (dest & 0xf));
 	memcpy(m.msg + 1, frame, n);
 
-	if (!s->opt.tx_gap_ms || !s->configured) {
-		tx_submit(s, &m, why);
+	if (!s->configured) {
+		tx_submit(s, &m, why, 0);
 		return;
 	}
 	if (s->txq_len == TX_QUEUE_LEN) {
@@ -474,6 +520,7 @@ static void tx(struct state *s, uint8_t dest, const char *why,
 	}
 	s->txq[s->txq_len].msg = m;
 	snprintf(s->txq[s->txq_len].why, sizeof(s->txq[0].why), "%s", why);
+	s->txq[s->txq_len].retries = 0;
 	s->txq_len++;
 	tx_pump(s);
 }
@@ -755,6 +802,7 @@ static void handle_rx(struct state *s, const struct cec_msg *m)
 	uint8_t op;
 
 	s->rx++;
+	tx_bus_free(s);
 	fmt_hex(hex, sizeof(hex), m->msg, m->len);
 	describe(desc, sizeof(desc), m);
 	logmsg("RX", "%s  %x->%x %s", hex, init, dest, desc);
@@ -915,6 +963,9 @@ static void handle_tx_done(struct state *s, const struct cec_msg *m)
 		logmsg("TXERR", "seq=%u %s  %s  status=%s arb_lost=%u nack=%u low_drive=%u error=%u",
 		       m->sequence, hex, desc, st, m->tx_arb_lost_cnt, m->tx_nack_cnt,
 		       m->tx_low_drive_cnt, m->tx_error_cnt);
+		if ((m->tx_status & (CEC_TX_STATUS_ERROR | CEC_TX_STATUS_ARB_LOST)) &&
+		    s->opt.tx_retry && s->tx_current.retries < TX_RETRIES)
+			tx_retry_after_bus(s);
 	}
 }
 
@@ -1095,8 +1146,12 @@ static int next_timeout(const struct state *s)
 	for (size_t i = 0; i < sizeof(due) / sizeof(due[0]); i++)
 		if (due[i] && (!next || due[i] < next))
 			next = due[i];
-	if (s->txq_len && !s->tx_inflight && (!next || s->tx_ready_ms < next))
-		next = s->tx_ready_ms ? s->tx_ready_ms : now;
+	if (s->txq_len && !s->tx_inflight) {
+		int64_t t = s->tx_bus_wait_until_ms ? s->tx_bus_wait_until_ms
+						    : (s->tx_ready_ms ? s->tx_ready_ms : now);
+		if (!next || t < next)
+			next = t;
+	}
 	if (!next)
 		return -1;
 	return next <= now ? 0 : (int)(next - now);
@@ -1110,8 +1165,9 @@ static void print_summary(const struct state *s)
 
 	printf("\n==== simplink-test summary ====\n");
 	printf("frames received: %u\n", s->rx);
-	printf("frames transmitted: %u queued, %u ok, %u failed, %u suppressed (no LA)\n",
-	       s->tx_queued, s->tx_ok, s->tx_failed, s->tx_suppressed);
+	printf("frames transmitted: %u queued, %u ok, %u failed, %u retried, "
+	       "%u suppressed (no LA)\n",
+	       s->tx_queued, s->tx_ok, s->tx_failed, s->tx_retried, s->tx_suppressed);
 	printf("Simplink initialised at exit: %s\n", s->sl_initialised ? "yes" : "no");
 	printf("keys received:");
 	for (unsigned k = 0; k < 256; k++)
@@ -1142,8 +1198,9 @@ static void usage(const char *prog)
 	       "                           default) or 6.0.2 (libCEC in this image)\n"
 	       "  -a, --activate           become active source once a logical address is held\n"
 	       "  -k, --keep               keep the logical address configured at exit\n"
-	       "  -g, --tx-gap MS          send one frame at a time, MS ms after the previous\n"
-	       "                           one completed (default 50; 0 = back-to-back)\n"
+	       "  -g, --tx-gap MS          extra pause after each completed frame (default 0)\n"
+	       "      --no-tx-retry        do not resend frames that failed with ERROR while\n"
+	       "                           the TV held the bus\n"
 	       "  -h, --help               this help\n", prog);
 }
 
@@ -1161,6 +1218,7 @@ static int parse_options(int argc, char **argv, struct options *o)
 		{ "activate", no_argument, NULL, 'a' },
 		{ "keep", no_argument, NULL, 'k' },
 		{ "tx-gap", required_argument, NULL, 'g' },
+		{ "no-tx-retry", no_argument, NULL, 'R' },
 		{ "help", no_argument, NULL, 'h' },
 		{ NULL, 0, NULL, 0 },
 	};
@@ -1177,6 +1235,7 @@ static int parse_options(int argc, char **argv, struct options *o)
 	o->simplink = true;
 	o->sl_master = true;
 	o->tx_gap_ms = TX_GAP_DEFAULT_MS;
+	o->tx_retry = true;
 
 	while ((c = getopt_long(argc, argv, "d:t:c:V:n:akg:h", lo, NULL)) != -1) {
 		switch (c) {
@@ -1256,6 +1315,9 @@ static int parse_options(int argc, char **argv, struct options *o)
 		case 'k':
 			o->keep = true;
 			break;
+		case 'R':
+			o->tx_retry = false;
+			break;
 		case 'g': {
 			char *end;
 			long v = strtol(optarg, &end, 10);
@@ -1331,11 +1393,9 @@ int main(int argc, char **argv)
 	       s->opt.simplink ? "on" : "off",
 	       s->opt.simplink ? (s->opt.sl_master ? " (libCEC master)" : " (libCEC 6.0.2)") : "",
 	       s->opt.activate ? ", activate" : "");
-	if (s->opt.tx_gap_ms)
-		logmsg("INFO", "transmit pacing: one frame at a time, %d ms after the previous "
-		       "completed", s->opt.tx_gap_ms);
-	else
-		logmsg("INFO", "transmit pacing off: frames go back-to-back");
+	logmsg("INFO", "transmit: one frame at a time, +%d ms after each; retry after the "
+	       "bus is free: %s (up to %d)", s->opt.tx_gap_ms,
+	       s->opt.tx_retry ? "on" : "off", TX_RETRIES);
 
 	if (s->opt.passthrough && !(caps.capabilities & CEC_CAP_PASSTHROUGH)) {
 		fprintf(stderr, "adapter does not support passthrough; use --no-passthrough\n");

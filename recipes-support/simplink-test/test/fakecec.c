@@ -2,7 +2,8 @@
 // Host test shim: fake /dev/cec0 for simplink-test (LD_PRELOAD). Replays a
 // scripted LG TV conversation and prints every frame the program transmits.
 // Set FAKE_LOSS=1 to also simulate a lost logical address, FAKE_B2B_BUG=1 to
-// make back-to-back transmits fail as on the RK3528 DW-HDMI CEC.
+// make back-to-back transmits fail, FAKE_TIMED=1 to replay a real LG log with
+// its timing, where a transmit fails while the TV holds the bus.
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <errno.h>
@@ -29,6 +30,57 @@ static struct timespec t0;
  * received in between, fails like on the RK3528 DW-HDMI CEC */
 static double last_tx_done = -1;
 static int rx_since_tx = 1;
+
+/* FAKE_TIMED: replay TV frames at their real times; a TV frame holds the bus
+ * for its duration, and a transmit started while the bus is held fails with
+ * ERROR within 1 ms, as on the RK3528 DW-HDMI CEC. */
+struct timed { double t; const char *hex; int sent; };
+static struct timed timed[] = {
+	{ 0.492, "01 46" }, { 0.718, "01 8c" }, { 0.919, "01 8f" },
+	{ 1.095, "01 89 0b" }, { 1.272, "01 89 01" }, { 1.424, "01 8f" },
+	{ 1.494, "01 8f" }, { 1.678, "01 89 0b" }, { 1.854, "01 89 01" },
+	{ 2.007, "01 8f" }, { 2.818, "0f 87 00 e0 91" }, { 3.500, "01 44 21" },
+	{ 3.575, "01 45" },
+};
+#define NTIMED (sizeof(timed) / sizeof(timed[0]))
+static struct cec_msg tx_pending;
+static double tx_pending_due = -1;
+static double bus_busy_until;
+
+static double frame_s(unsigned len)
+{
+	return 0.0045 + len * 0.024;
+}
+
+static int bus_busy(double t)
+{
+	if (t < bus_busy_until)
+		return 1;
+	for (unsigned i = 0; i < NTIMED; i++) {
+		unsigned len = (strlen(timed[i].hex) + 1) / 3;
+		if (t >= timed[i].t - frame_s(len) && t < timed[i].t)
+			return 1;
+	}
+	return 0;
+}
+
+static void qmsg(const char *hex);
+static double el(void);
+
+static void timed_tick(void)
+{
+	double t = el();
+
+	for (unsigned i = 0; i < NTIMED; i++)
+		if (!timed[i].sent && t >= timed[i].t) {
+			timed[i].sent = 1;
+			qmsg(timed[i].hex);
+		}
+	if (tx_pending_due >= 0 && t >= tx_pending_due) {
+		tx_pending_due = -1;
+		q[qn++] = tx_pending;
+	}
+}
 
 static double el(void)
 {
@@ -149,7 +201,7 @@ int ioctl(int fd, unsigned long req, ...)
 		}
 		configured = 1;
 		qevent(0x1000, 0x0002, 0);
-		if (!injected++)
+		if (!injected++ && !getenv("FAKE_TIMED"))
 			inject_script();
 		return 0;
 	}
@@ -190,6 +242,20 @@ int ioctl(int fd, unsigned long req, ...)
 			fprintf(stderr, " %02x", m->msg[i]);
 		fprintf(stderr, "\n");
 		m->sequence = ++seq;
+		if (getenv("FAKE_TIMED")) {
+			double t = el();
+			int fail = bus_busy(t);
+
+			tx_pending = *m;
+			tx_pending.rx_status = 0;
+			tx_pending.tx_status = fail ? CEC_TX_STATUS_ERROR | CEC_TX_STATUS_MAX_RETRIES
+						    : CEC_TX_STATUS_OK;
+			tx_pending.tx_error_cnt = fail ? 4 : 0;
+			tx_pending_due = t + (fail ? 0.001 : 0.012 + frame_s(m->len));
+			if (!fail)
+				bus_busy_until = tx_pending_due;
+			return 0;
+		}
 		if (qn < 64) {
 			int fail = getenv("FAKE_B2B_BUG") && !rx_since_tx &&
 				   last_tx_done >= 0 && el() - last_tx_done < 0.017;
@@ -217,6 +283,8 @@ int poll(struct pollfd *fds, nfds_t n, int timeout)
 	if (n != 1 || fds[0].fd != fake_fd)
 		return real(fds, n, timeout);
 	fds[0].revents = 0;
+	if (getenv("FAKE_TIMED"))
+		timed_tick();
 	{
 		static int lost;
 		if (getenv("FAKE_LOSS") && !lost && injected && !qn && el() > 0.5) {
@@ -233,7 +301,9 @@ int poll(struct pollfd *fds, nfds_t n, int timeout)
 	if (fds[0].revents)
 		return 1;
 	if (timeout < 0 || timeout > 50)
-		timeout = 50;
+		timeout = getenv("FAKE_TIMED") ? 1 : 50;
+	if (getenv("FAKE_TIMED") && timeout > 1)
+		timeout = 1;
 	if (usleep(timeout * 1000) < 0)
 		return -1; /* EINTR */
 	return 0;
