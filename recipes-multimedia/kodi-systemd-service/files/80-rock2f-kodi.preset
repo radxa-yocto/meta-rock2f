@@ -1,0 +1,4 @@
+# Kodi owns the HDMI screen: no login prompt on tty1, so the boot logo stays
+# until Kodi starts. Serial console (serial-getty@ttyFIQ0) and SSH logins
+# are not affected.
+disable getty@.service

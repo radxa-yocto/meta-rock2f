@@ -1,0 +1,43 @@
+#!/bin/sh
+# Runs right after Kodi starts (ExecStartPost). If Kodi could not initialise
+# atomic DRM (no picture: it falls back to legacy DRM, which shows nothing and
+# later crashes), restart it: a restart always brought the picture back.
+# At most MAX restarts per boot, to avoid a loop.
+#
+# Kodi renames the previous kodi.log to kodi.old.log and starts a new file, so
+# the log of this run is recognised by its inode, not by its date: the board
+# has no RTC and its clock can go back at boot.
+
+LOG=/root/.kodi/temp/kodi.log
+COUNT=/run/kodi-display-restarts
+MAX=3
+
+old=$(ls -i "$LOG" 2>/dev/null | awk '{print $1}')
+i=0
+while [ "$i" -lt 60 ]; do
+    cur=$(ls -i "$LOG" 2>/dev/null | awk '{print $1}')
+    if [ -n "$cur" ] && [ "$cur" != "$old" ]; then
+        # the error shows up about 1 s after start, long before the GUI:
+        # restart right away, before the broken legacy fallback shows anything
+        if grep -q 'failed to initialize Atomic DRM' "$LOG"; then
+            n=$(cat "$COUNT" 2>/dev/null || echo 0)
+            if [ "$n" -lt "$MAX" ]; then
+                echo $((n + 1)) > "$COUNT"
+                echo "Kodi has no DRM output, restarting it ($((n + 1))/$MAX)"
+                sleep 1
+                systemctl --no-block restart kodi-gbm.service
+            else
+                echo "Kodi has no DRM output after $MAX restarts, giving up" >&2
+            fi
+            exit 0
+        fi
+        if grep -q 'CreateGUI' "$LOG"; then
+            echo "Kodi started with DRM output"
+            exit 0
+        fi
+    fi
+    i=$((i + 1))
+    sleep 1
+done
+echo "Kodi log not seen within 60 s" >&2
+exit 0
