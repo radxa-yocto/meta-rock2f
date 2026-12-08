@@ -1,0 +1,13 @@
+# GPT disk image for the ROCK 2F, from meta-rockchip's generic-gptdisk.wks.in:
+# - no trust partition: RK3528 does not build one (the root filesystem stays
+#   the third partition, root=/dev/mmcblk1p3);
+# - fixed 64 MiB boot partition, so a later kernel can be written over it
+#   even if it grows (see updating-the-board in rock2f-build docs).
+# Do not name image files in comments: rockchip-image do_fixup_wks greps them.
+
+# 0~32K: GPT
+bootloader --ptable gpt
+part --source rawcopy --sourceparams="file=idblock.img" --align 32 --no-table
+part --source rawcopy --sourceparams="file=uboot.img" --part-name uboot --offset 2M
+part --source rawcopy --sourceparams="file=boot.img" --part-name boot --align 4 --fixed-size 64M
+part / --source rootfs --fstype ${RK_ROOTFS_TYPE} --part-name rootfs --uuid ${RK_ROOTDEV_UUID} --mkfs-extraopts "${RK_ROOTFS_EXTRAOPTS}" --align 8192
