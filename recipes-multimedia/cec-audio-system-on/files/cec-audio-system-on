@@ -1,0 +1,55 @@
+#!/bin/sh
+# Ask the CEC audio system (soundbar or AV receiver, logical address 5) to
+# turn on and take the TV sound: <System Audio Mode Request> with our physical
+# address, as the TV's own "receiver" switch would do.
+#
+# Waits until Kodi has claimed a logical address (not just the Unregistered
+# fallback, 15: messages from it are ignored), sends the request, then asks
+# the audio system whether system audio mode is on: the request can be lost
+# (soundbar or TV still powering on), so it is sent again until it is.
+
+DEV=${CEC_DEVICE:-/dev/cec0}
+TRIES=${CEC_TRIES:-60}
+REQUESTS=${CEC_REQUESTS:-5}
+SETTLE=${CEC_SETTLE:-3}
+
+system_audio_on() {
+    cec-ctl -d "$DEV" --to 5 --give-system-audio-mode-status 2>/dev/null |
+        grep -q 'sys-aud-status: on'
+}
+
+i=0
+pa=
+while [ "$i" -lt "$TRIES" ]; do
+    i=$((i + 1))
+    info=$(cec-ctl -d "$DEV" 2>/dev/null)
+    pa=$(echo "$info" | sed -n 's/^[[:space:]]*Physical Address[[:space:]]*: *\([0-9a-f.]*\).*/\1/p' | head -n 1)
+    mask=$(echo "$info" | sed -n 's/^[[:space:]]*Logical Address Mask[[:space:]]*: *\(0x[0-9a-f]*\).*/\1/p' | head -n 1)
+    # 0x8000 alone is the Unregistered fallback: the audio system ignores it
+    if [ -n "$pa" ] && [ "$pa" != "f.f.f.f" ] && [ -n "$mask" ] &&
+       [ $((mask & 0x7fff)) -ne 0 ]; then
+        break
+    fi
+    pa=
+    sleep 2
+done
+if [ -z "$pa" ]; then
+    echo "no CEC logical address after $TRIES attempts, giving up" >&2
+    exit 1
+fi
+
+n=0
+while [ "$n" -lt "$REQUESTS" ]; do
+    n=$((n + 1))
+    echo "physical address $pa: requesting system audio mode ($n/$REQUESTS)"
+    cec-ctl -d "$DEV" --to 5 --system-audio-mode-request phys-addr="$pa" >/dev/null 2>&1
+    sleep "$SETTLE"
+    if system_audio_on; then
+        echo "system audio mode is on"
+        exit 0
+    fi
+    echo "system audio mode not on yet"
+done
+
+echo "system audio mode still off after $REQUESTS requests" >&2
+exit 1

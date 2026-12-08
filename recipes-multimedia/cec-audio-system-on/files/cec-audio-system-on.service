@@ -1,0 +1,10 @@
+[Unit]
+Description=Turn on the CEC audio system (soundbar) and route TV sound to it
+After=kodi-gbm.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/cec-audio-system-on
+
+[Install]
+WantedBy=multi-user.target
