@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 // Host test shim: fake /dev/cec0 for simplink-test (LD_PRELOAD). Replays a
 // scripted LG TV conversation and prints every frame the program transmits.
-// Set FAKE_LOSS=1 to also simulate a lost logical address.
+// Set FAKE_LOSS=1 to also simulate a lost logical address, FAKE_B2B_BUG=1 to
+// make back-to-back transmits fail as on the RK3528 DW-HDMI CEC.
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <errno.h>
@@ -24,6 +25,10 @@ static int evn;
 static unsigned seq;
 static int configured, injected;
 static struct timespec t0;
+/* FAKE_B2B_BUG: a frame sent within 17 ms of our previous one, with nothing
+ * received in between, fails like on the RK3528 DW-HDMI CEC */
+static double last_tx_done = -1;
+static int rx_since_tx = 1;
 
 static double el(void)
 {
@@ -174,6 +179,8 @@ int ioctl(int fd, unsigned long req, ...)
 		}
 		*(struct cec_msg *)arg = q[0];
 		memmove(q, q + 1, --qn * sizeof(q[0]));
+		if (!((struct cec_msg *)arg)->tx_status)
+			rx_since_tx = 1;
 		return 0;
 	}
 	if (req == CEC_TRANSMIT) {
@@ -184,8 +191,14 @@ int ioctl(int fd, unsigned long req, ...)
 		fprintf(stderr, "\n");
 		m->sequence = ++seq;
 		if (qn < 64) {
+			int fail = getenv("FAKE_B2B_BUG") && !rx_since_tx &&
+				   last_tx_done >= 0 && el() - last_tx_done < 0.017;
 			q[qn] = *m;
-			q[qn].tx_status = CEC_TX_STATUS_OK;
+			q[qn].tx_status = fail ? CEC_TX_STATUS_ERROR | CEC_TX_STATUS_MAX_RETRIES
+					       : CEC_TX_STATUS_OK;
+			q[qn].tx_error_cnt = fail ? 4 : 0;
+			last_tx_done = el();
+			rx_since_tx = 0;
 			q[qn].rx_status = 0;
 			qn++;
 		}

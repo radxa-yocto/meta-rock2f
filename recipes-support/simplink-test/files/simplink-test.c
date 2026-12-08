@@ -60,6 +60,8 @@
 #define RECONF_FIRST_MS         3000
 #define RECONF_MAX_MS           60000
 #define RECONF_MAX_ATTEMPTS     8
+#define TX_QUEUE_LEN            32
+#define TX_GAP_DEFAULT_MS       50
 
 struct options {
 	const char *device;
@@ -74,6 +76,12 @@ struct options {
 	bool sl_master;        /* libCEC master behaviour, else 6.0.2 */
 	bool activate;
 	bool keep;
+	int tx_gap_ms;         /* pause after each completed transmit, 0 = none */
+};
+
+struct pending_tx {
+	struct cec_msg msg;
+	char why[64];
 };
 
 struct state {
@@ -100,6 +108,12 @@ struct state {
 	int64_t reconf_due_ms;
 	int reconf_backoff_ms;
 	int reconf_attempts;
+
+	/* transmit pacing */
+	struct pending_tx txq[TX_QUEUE_LEN];
+	unsigned txq_len;
+	bool tx_inflight;
+	int64_t tx_ready_ms;
 
 	/* counters */
 	unsigned rx, tx_queued, tx_ok, tx_failed, tx_suppressed;
@@ -389,11 +403,58 @@ static void tx_status_str(char *buf, size_t sz, uint8_t s)
 
 /* -------------------------------------------------------------- transmit */
 
+static void tx_submit(struct state *s, struct cec_msg *m, const char *why)
+{
+	char hex[64], desc[128];
+
+	fmt_hex(hex, sizeof(hex), m->msg, m->len);
+	describe(desc, sizeof(desc), m);
+	if (!s->configured || s->la == CEC_LOG_ADDR_INVALID) {
+		s->tx_suppressed++;
+		logmsg("TX--", "suppressed, no logical address: %s  %s (%s)", hex, desc, why);
+		return;
+	}
+	if (ioctl(s->fd, CEC_TRANSMIT, m) < 0) {
+		s->tx_failed++;
+		logmsg("TX!!", "%s  %s (%s): CEC_TRANSMIT: %s", hex, desc, why, strerror(errno));
+		return;
+	}
+	s->tx_queued++;
+	s->tx_inflight = true;
+	logmsg("TX", "%s  %s (%s) seq=%u", hex, desc, why, m->sequence);
+}
+
+/*
+ * With --tx-gap, frames are sent one at a time, each after the previous one
+ * completed plus a pause: back-to-back frames from this adapter fail with
+ * ERROR on the RK3528 DW-HDMI CEC (kernel "next transfer" signal free time).
+ */
+static void tx_pump(struct state *s)
+{
+	struct pending_tx p;
+
+	if (s->tx_inflight || !s->txq_len || now_ms() < s->tx_ready_ms)
+		return;
+	p = s->txq[0];
+	memmove(s->txq, s->txq + 1, --s->txq_len * sizeof(s->txq[0]));
+	/* the logical address may have changed while the frame waited */
+	p.msg.msg[0] = (uint8_t)((s->la << 4) | (p.msg.msg[0] & 0xf));
+	tx_submit(s, &p.msg, p.why);
+}
+
+static void tx_flush(struct state *s, const char *why)
+{
+	if (s->txq_len)
+		logmsg("TX--", "%u queued frames dropped (%s)", s->txq_len, why);
+	s->tx_suppressed += s->txq_len;
+	s->txq_len = 0;
+	s->tx_inflight = false;
+}
+
 static void tx(struct state *s, uint8_t dest, const char *why,
 	       const uint8_t *frame, unsigned n)
 {
 	struct cec_msg m;
-	char hex[64], desc[128];
 
 	if (n < 1 || n > CEC_MAX_MSG_SIZE - 1)
 		return;
@@ -401,21 +462,20 @@ static void tx(struct state *s, uint8_t dest, const char *why,
 	m.len = n + 1;
 	m.msg[0] = (uint8_t)((s->la << 4) | (dest & 0xf));
 	memcpy(m.msg + 1, frame, n);
-	fmt_hex(hex, sizeof(hex), m.msg, m.len);
-	describe(desc, sizeof(desc), &m);
 
-	if (!s->configured || s->la == CEC_LOG_ADDR_INVALID) {
+	if (!s->opt.tx_gap_ms || !s->configured) {
+		tx_submit(s, &m, why);
+		return;
+	}
+	if (s->txq_len == TX_QUEUE_LEN) {
 		s->tx_suppressed++;
-		logmsg("TX--", "suppressed, no logical address: %s  %s (%s)", hex, desc, why);
+		logmsg("TX--", "queue full, frame dropped (%s)", why);
 		return;
 	}
-	if (ioctl(s->fd, CEC_TRANSMIT, &m) < 0) {
-		s->tx_failed++;
-		logmsg("TX!!", "%s  %s (%s): CEC_TRANSMIT: %s", hex, desc, why, strerror(errno));
-		return;
-	}
-	s->tx_queued++;
-	logmsg("TX", "%s  %s (%s) seq=%u", hex, desc, why, m.sequence);
+	s->txq[s->txq_len].msg = m;
+	snprintf(s->txq[s->txq_len].why, sizeof(s->txq[0].why), "%s", why);
+	s->txq_len++;
+	tx_pump(s);
 }
 
 /* TX(s, dest, why, opcode, operands...) */
@@ -845,6 +905,8 @@ static void handle_tx_done(struct state *s, const struct cec_msg *m)
 	fmt_hex(hex, sizeof(hex), m->msg, m->len);
 	describe(desc, sizeof(desc), m);
 	tx_status_str(st, sizeof(st), m->tx_status);
+	s->tx_inflight = false;
+	s->tx_ready_ms = now_ms() + s->opt.tx_gap_ms;
 	if (m->tx_status & CEC_TX_STATUS_OK) {
 		s->tx_ok++;
 		logmsg("TXOK", "seq=%u %s  %s", m->sequence, hex, desc);
@@ -939,6 +1001,7 @@ static void handle_state_change(struct state *s, const struct cec_event *ev)
 		logmsg("STATE", "logical address %u lost", s->la);
 	s->configured = false;
 	s->la = CEC_LOG_ADDR_INVALID;
+	tx_flush(s, "logical address lost");
 	s->active_source = false;
 	sl_reset(s, "logical address lost");
 	if (pa == CEC_PHYS_ADDR_INVALID) {
@@ -998,6 +1061,8 @@ static void run_timers(struct state *s)
 {
 	int64_t now = now_ms();
 
+	tx_pump(s);
+
 	if (s->power_on_due_ms && now >= s->power_on_due_ms) {
 		s->power_on_due_ms = 0;
 		s->power = CEC_OP_POWER_STATUS_ON;
@@ -1009,6 +1074,7 @@ static void run_timers(struct state *s)
 		s->activate_due_ms = 0;
 		activate_source(s, "scheduled");
 	}
+	tx_pump(s);
 	if (s->reconf_due_ms && now >= s->reconf_due_ms) {
 		s->reconf_due_ms = 0;
 		if (s->configured || s->pa == CEC_PHYS_ADDR_INVALID)
@@ -1029,6 +1095,8 @@ static int next_timeout(const struct state *s)
 	for (size_t i = 0; i < sizeof(due) / sizeof(due[0]); i++)
 		if (due[i] && (!next || due[i] < next))
 			next = due[i];
+	if (s->txq_len && !s->tx_inflight && (!next || s->tx_ready_ms < next))
+		next = s->tx_ready_ms ? s->tx_ready_ms : now;
 	if (!next)
 		return -1;
 	return next <= now ? 0 : (int)(next - now);
@@ -1074,6 +1142,8 @@ static void usage(const char *prog)
 	       "                           default) or 6.0.2 (libCEC in this image)\n"
 	       "  -a, --activate           become active source once a logical address is held\n"
 	       "  -k, --keep               keep the logical address configured at exit\n"
+	       "  -g, --tx-gap MS          send one frame at a time, MS ms after the previous\n"
+	       "                           one completed (default 50; 0 = back-to-back)\n"
 	       "  -h, --help               this help\n", prog);
 }
 
@@ -1090,6 +1160,7 @@ static int parse_options(int argc, char **argv, struct options *o)
 		{ "sl", required_argument, NULL, 'L' },
 		{ "activate", no_argument, NULL, 'a' },
 		{ "keep", no_argument, NULL, 'k' },
+		{ "tx-gap", required_argument, NULL, 'g' },
 		{ "help", no_argument, NULL, 'h' },
 		{ NULL, 0, NULL, 0 },
 	};
@@ -1105,8 +1176,9 @@ static int parse_options(int argc, char **argv, struct options *o)
 	o->passthrough = true;
 	o->simplink = true;
 	o->sl_master = true;
+	o->tx_gap_ms = TX_GAP_DEFAULT_MS;
 
-	while ((c = getopt_long(argc, argv, "d:t:c:V:n:akh", lo, NULL)) != -1) {
+	while ((c = getopt_long(argc, argv, "d:t:c:V:n:akg:h", lo, NULL)) != -1) {
 		switch (c) {
 		case 'd':
 			o->device = optarg;
@@ -1184,6 +1256,17 @@ static int parse_options(int argc, char **argv, struct options *o)
 		case 'k':
 			o->keep = true;
 			break;
+		case 'g': {
+			char *end;
+			long v = strtol(optarg, &end, 10);
+
+			if (*end || v < 0 || v > 2000) {
+				fprintf(stderr, "invalid --tx-gap '%s' (0-2000 ms)\n", optarg);
+				return -1;
+			}
+			o->tx_gap_ms = (int)v;
+			break;
+		}
 		case 'h':
 			usage(argv[0]);
 			exit(0);
@@ -1248,6 +1331,11 @@ int main(int argc, char **argv)
 	       s->opt.simplink ? "on" : "off",
 	       s->opt.simplink ? (s->opt.sl_master ? " (libCEC master)" : " (libCEC 6.0.2)") : "",
 	       s->opt.activate ? ", activate" : "");
+	if (s->opt.tx_gap_ms)
+		logmsg("INFO", "transmit pacing: one frame at a time, %d ms after the previous "
+		       "completed", s->opt.tx_gap_ms);
+	else
+		logmsg("INFO", "transmit pacing off: frames go back-to-back");
 
 	if (s->opt.passthrough && !(caps.capabilities & CEC_CAP_PASSTHROUGH)) {
 		fprintf(stderr, "adapter does not support passthrough; use --no-passthrough\n");

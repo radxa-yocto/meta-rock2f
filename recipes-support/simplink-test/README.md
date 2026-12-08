@@ -33,6 +33,17 @@ libCEC master Simplink behaviour. Variants for A/B runs:
 | `--activate` | become active source as soon as the address is held |
 | `--no-simplink` | abort vendor commands (previous behaviour, baseline) |
 | `--no-passthrough` | let the kernel answer version, PA, vendor id, OSD name |
+| `--tx-gap MS` | pause after each completed transmit (default 50, `0` = back-to-back) |
+
+## Back-to-back transmits fail on RK3528
+
+On the ROCK 2F a frame sent right after another frame from the board fails
+with `ERROR|MAX_RETRIES` within a few ms, while frames sent after something
+was received go through. The CEC core uses the "next transfer" signal free
+time for the second frame, which dw-hdmi-cec maps to `CEC_CTRL_IMMED`. The
+first test lost the Simplink `ACK init` (`89 02 05`) this way, right after the
+power status report. The program therefore sends one frame at a time with a
+pause (`--tx-gap`); if frames still fail, the driver needs fixing.
 
 ## What to test and send back
 
