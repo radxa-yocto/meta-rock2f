@@ -19,13 +19,14 @@ LICENSE_FLAGS = "commercial"
 
 LIC_FILES_CHKSUM = "file://COPYING.GPLv2;md5=b234ee4d69f5fce4486a80fdaf4a4263 \
                     file://COPYING.GPLv3;md5=d32239bcb673463ab874e80d47fae504 \
-                    file://COPYING.LGPLv2.1;md5=bd7a443320af8c812e4c18d1b79df004 \
+                    file://COPYING.LGPLv2.1;md5=eed22b3456132611e3d4aa7a7ec64dac \
                     file://COPYING.LGPLv3;md5=e6a600fd5e1d9cbde2d983680233ad02"
 
 SRC_URI = "git://github.com/nyanmisaka/ffmpeg-rockchip.git;protocol=https;branch=6.0;depth=1"
 SRC_URI[sha256sum] = "9b16b8731d78e596b4be0d720428ca42df642bb2d78342881ff7f5bc29fc9623"
 
-SRCREV = "${AUTOREV}"
+# Tip of branch 6.0 on 2026-09-14 ("fixup! lsws: add NV15 and NV20 formats support")
+SRCREV = "704bfd5b844ef37aee0dfa154cc652b32b024fc9"
 
 #SRC_URI:append = " \
 #	file://libreelec/ffmpeg-001-libreelec.patch \
