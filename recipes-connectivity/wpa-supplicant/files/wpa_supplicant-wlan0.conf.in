@@ -1,8 +1,16 @@
 ctrl_interface=/var/run/wpa_supplicant
 ctrl_interface_group=0
 update_config=1
+# WPA3: accept both SAE password element methods (hunting-and-pecking
+# and hash-to-element), some access points only offer H2E
+sae_pwe=2
 
 network={
     ssid="@SSID@"
     psk="@PASSWORD@"
+    # WPA2 and WPA3 (SAE preferred when the access point offers both)
+    key_mgmt=WPA-PSK SAE
+    # Management frame protection: required by WPA3, optional so that
+    # WPA2-only access points still work
+    ieee80211w=1
 }
