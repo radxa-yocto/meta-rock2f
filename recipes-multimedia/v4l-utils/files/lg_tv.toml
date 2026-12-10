@@ -1,0 +1,32 @@
+# LG TV remote (NEC, address 0x04), read by the IR receiver on header pin 15.
+# Keys are mapped to the keyboard keys Kodi understands by default
+# (system/keymaps/keyboard.xml). Volume and mute are not mapped: the TV
+# handles them itself, mapping them would change the volume twice.
+[[protocols]]
+name = "lg_tv"
+protocol = "nec"
+variant = "nec"
+[protocols.scancodes]
+0x440 = "KEY_UP"
+0x441 = "KEY_DOWN"
+0x407 = "KEY_LEFT"
+0x406 = "KEY_RIGHT"
+0x444 = "KEY_ENTER"      # OK: Select, OSD in live TV
+0x428 = "KEY_BACKSPACE"  # BACK: Back
+0x47c = "KEY_HOMEPAGE"   # HOME: Kodi home screen
+0x4aa = "KEY_I"          # INFO: Info
+0x400 = "KEY_PAGEUP"     # CH+: ChannelUp in live TV
+0x401 = "KEY_PAGEDOWN"   # CH-: ChannelDown in live TV
+0x410 = "KEY_0"
+0x411 = "KEY_1"
+0x412 = "KEY_2"
+0x413 = "KEY_3"
+0x414 = "KEY_4"
+0x415 = "KEY_5"
+0x416 = "KEY_6"
+0x417 = "KEY_7"
+0x418 = "KEY_8"
+0x419 = "KEY_9"
+0x4b0 = "KEY_PLAY"       # PLAY
+0x4ba = "KEY_SPACE"      # PAUSE: Pause
+0x4b1 = "KEY_X"          # STOP (usual LG code, not seen on this remote)
