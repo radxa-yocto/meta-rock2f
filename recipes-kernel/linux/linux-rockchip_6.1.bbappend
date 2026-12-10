@@ -4,6 +4,7 @@ SRC_URI = " \
     git://github.com/radxa-yocto/linux-rockchip.git;protocol=https;branch=rk-6.1-rkr7.2_gfabiano;depth=1; \
     file://${THISDIR}/files/cgroups.cfg \
     file://kodi-custom.cfg \
+    file://ir.cfg \
 "
 
 PATCHPATH := "${THISDIR}/${BPN}"
