@@ -1,0 +1,85 @@
+#!/bin/sh
+# Pick the IR remote table for the TV on HDMI.
+#
+# Keys the TV forwards over HDMI-CEC reach Kodi through libcec; the IR
+# receiver must not map them too, or they act twice. So:
+#   - brand from the CEC vendor ID of the TV, else from the EDID manufacturer;
+#   - CEC working (the TV answered us): <brand>_tv_cec table, only the keys
+#     the TV does not forward;
+#   - no CEC: <brand>_tv table, every key over IR;
+#   - unknown brand: the default table (LG remote, every key).
+# Tables are ir-keytable files in /etc/rc_keymaps.
+
+KEYMAPS=${KEYMAPS:-/etc/rc_keymaps}
+DEFAULT=${DEFAULT_KEYMAP:-lg_tv}
+DEV=${CEC_DEVICE:-/dev/cec0}
+TRIES=${CEC_TRIES:-30}
+EDID=${EDID_FILE:-/sys/class/drm/card0-HDMI-A-1/edid}
+
+rc=
+for d in /sys/class/rc/rc*; do
+    [ -d "$d" ] && rc=$(basename "$d") && break
+done
+if [ -z "$rc" ]; then
+    echo "no IR receiver, nothing to do"
+    exit 0
+fi
+
+# CEC: wait until Kodi holds a real logical address (not only the
+# Unregistered fallback 0x8000), then ask the TV (address 0) for its vendor.
+cec_vendor=
+if [ -e "$DEV" ]; then
+    i=0
+    while [ "$i" -lt "$TRIES" ]; do
+        i=$((i + 1))
+        info=$(cec-ctl -d "$DEV" 2>/dev/null)
+        pa=$(echo "$info" | sed -n 's/^[[:space:]]*Physical Address[[:space:]]*: *\([0-9a-f.]*\).*/\1/p' | head -n 1)
+        mask=$(echo "$info" | sed -n 's/^[[:space:]]*Logical Address Mask[[:space:]]*: *\(0x[0-9a-f]*\).*/\1/p' | head -n 1)
+        if [ -n "$pa" ] && [ "$pa" != "f.f.f.f" ] && [ -n "$mask" ] &&
+           [ $((mask & 0x7fff)) -ne 0 ]; then
+            cec_vendor=$(cec-ctl -d "$DEV" --to 0 --give-device-vendor-id 2>/dev/null |
+                sed -n 's/.*vendor-id: *\(0x[0-9a-fA-F]*\).*/\1/p' | head -n 1 |
+                tr 'A-F' 'a-f')
+            break
+        fi
+        sleep 2
+    done
+fi
+
+# EDID manufacturer ID: bytes 8-9, three 5-bit letters ('A' = 1)
+edid_mfg=
+if [ -s "$EDID" ]; then
+    hex=$(dd if="$EDID" bs=1 skip=8 count=2 2>/dev/null | hexdump -v -e '2/1 "%02x"')
+    if [ -n "$hex" ]; then
+        v=$((0x$hex))
+        for s in 10 5 0; do
+            c=$(( (v >> s) & 31 ))
+            [ "$c" -ge 1 ] && [ "$c" -le 26 ] &&
+                edid_mfg="$edid_mfg$(printf "\\$(printf '%03o' $((64 + c)))")"
+        done
+    fi
+fi
+
+brand=
+case "$cec_vendor" in
+    0x00e091) brand=lg ;;
+    0x0000f0) brand=samsung ;;
+esac
+if [ -z "$brand" ]; then
+    case "$edid_mfg" in
+        GSM) brand=lg ;;
+        SAM|SEC) brand=samsung ;;
+    esac
+fi
+
+if [ -z "$brand" ]; then
+    table=$DEFAULT
+elif [ -n "$cec_vendor" ]; then
+    table=${brand}_tv_cec
+else
+    table=${brand}_tv
+fi
+[ -f "$KEYMAPS/$table.toml" ] || table=$DEFAULT
+
+echo "TV: CEC vendor '${cec_vendor:-none}', EDID manufacturer '${edid_mfg:-none}': IR table $table on $rc"
+exec ir-keytable -s "$rc" -c -w "$KEYMAPS/$table.toml"

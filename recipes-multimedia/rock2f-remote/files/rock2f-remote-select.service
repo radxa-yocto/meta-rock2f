@@ -1,0 +1,10 @@
+[Unit]
+Description=Pick the IR remote table for the TV on HDMI
+After=kodi-gbm.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/rock2f-remote-select
+
+[Install]
+WantedBy=multi-user.target

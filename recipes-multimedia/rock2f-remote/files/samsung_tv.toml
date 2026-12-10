@@ -1,0 +1,30 @@
+# Samsung TV remote (NECx, address 0x0707; codes from IRDB Samsung/TV/7,7),
+# for a Samsung TV without HDMI-CEC: all keys over IR. Volume and mute stay
+# with the TV. IRDB has no play/pause/stop for this remote.
+[[protocols]]
+name = "samsung_tv"
+protocol = "nec"
+variant = "necx"
+[protocols.scancodes]
+0x070760 = "KEY_UP"
+0x070761 = "KEY_DOWN"
+0x070765 = "KEY_LEFT"
+0x070762 = "KEY_RIGHT"
+0x070768 = "KEY_ENTER"      # ENTER: Select, OSD in live TV
+0x070758 = "KEY_BACKSPACE"  # RETURN: Back
+0x07072d = "KEY_ESC"        # EXIT: previous menu
+0x070779 = "KEY_HOMEPAGE"   # SMART HUB: Kodi home screen
+0x07071f = "KEY_I"          # INFO
+0x07074f = "KEY_G"          # GUIDE: EPG
+0x070712 = "KEY_PAGEUP"     # CH+
+0x070710 = "KEY_PAGEDOWN"   # CH-
+0x070711 = "KEY_0"
+0x070704 = "KEY_1"
+0x070705 = "KEY_2"
+0x070706 = "KEY_3"
+0x070708 = "KEY_4"
+0x070709 = "KEY_5"
+0x07070a = "KEY_6"
+0x07070c = "KEY_7"
+0x07070d = "KEY_8"
+0x07070e = "KEY_9"

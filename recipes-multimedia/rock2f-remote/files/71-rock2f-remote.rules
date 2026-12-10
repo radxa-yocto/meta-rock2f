@@ -1,0 +1,2 @@
+# HDMI hotplug (another TV, or the TV switched on): pick the IR table again
+ACTION=="change", SUBSYSTEM=="drm", KERNEL=="card0", ENV{HOTPLUG}=="1", RUN+="/bin/systemctl --no-block restart rock2f-remote-select.service"

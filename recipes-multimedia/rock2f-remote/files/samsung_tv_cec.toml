@@ -1,0 +1,9 @@
+# Samsung TV remote, for a Samsung TV with working HDMI-CEC (Anynet+): the TV
+# forwards nearly every key over CEC, IR only maps channel up/down.
+[[protocols]]
+name = "samsung_tv_cec"
+protocol = "nec"
+variant = "necx"
+[protocols.scancodes]
+0x070712 = "KEY_PAGEUP"     # CH+
+0x070710 = "KEY_PAGEDOWN"   # CH-

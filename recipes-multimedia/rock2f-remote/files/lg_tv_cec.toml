@@ -1,0 +1,22 @@
+# LG TV remote, for an LG TV with working HDMI-CEC (SimpLink): the TV forwards
+# arrows, OK and the playback keys over CEC, so IR only maps the keys LG does
+# not forward (digits; channel and info not confirmed either way). A key in
+# both would act twice: move keys between this file and CEC as tested.
+[[protocols]]
+name = "lg_tv_cec"
+protocol = "nec"
+variant = "nec"
+[protocols.scancodes]
+0x400 = "KEY_PAGEUP"     # CH+: ChannelUp in live TV
+0x401 = "KEY_PAGEDOWN"   # CH-: ChannelDown in live TV
+0x4aa = "KEY_I"          # INFO
+0x410 = "KEY_0"
+0x411 = "KEY_1"
+0x412 = "KEY_2"
+0x413 = "KEY_3"
+0x414 = "KEY_4"
+0x415 = "KEY_5"
+0x416 = "KEY_6"
+0x417 = "KEY_7"
+0x418 = "KEY_8"
+0x419 = "KEY_9"
