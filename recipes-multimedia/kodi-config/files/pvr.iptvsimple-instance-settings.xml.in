@@ -10,7 +10,7 @@
     <setting id="m3uRefreshMode">2</setting>
     <setting id="m3uRefreshIntervalMins" default="true">60</setting>
     <setting id="m3uRefreshHour" default="true">4</setting>
-    <setting id="connectioncheckinterval" default="true">10</setting>
+    <setting id="connectioncheckinterval">2</setting>
     <setting id="connectionchecktimeout" default="true">20</setting>
     <setting id="defaultProviderName" default="true" />
     <setting id="enableProviderMappings" default="true">false</setting>
