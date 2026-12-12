@@ -13,4 +13,5 @@ network={
     # Management frame protection: required by WPA3, optional so that
     # WPA2-only access points still work
     ieee80211w=1
+@FREQ_LIST@
 }
