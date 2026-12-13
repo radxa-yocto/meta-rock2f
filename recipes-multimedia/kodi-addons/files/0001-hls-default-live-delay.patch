@@ -1,0 +1,20 @@
+Subject: [PATCH] HLS: default to 30 seconds behind the live edge
+
+The 16 s fallback selects just one segment with a 10 s target duration.
+Set the HLS default before AdaptiveTree::PostOpen applies user overrides.
+Playback and seek logic use this delay only on live streams.
+
+Upstream-Status: Inappropriate [ROCK 2F playback preference]
+
+diff --git a/src/parser/HLSTree.cpp b/src/parser/HLSTree.cpp
+--- a/src/parser/HLSTree.cpp
++++ b/src/parser/HLSTree.cpp
+@@ -147,6 +147,8 @@
+ adaptive::CHLSTree::CHLSTree() : AdaptiveTree()
+ {
+   m_isReqPrepareStream = true;
++  // Leave room for three 10-second segments. PostOpen honours explicit live_delay values.
++  m_liveDelay = 30;
+ }
+ 
+ adaptive::CHLSTree::CHLSTree(const CHLSTree& left) : AdaptiveTree(left)
