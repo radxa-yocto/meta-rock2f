@@ -1,0 +1,97 @@
+From 7fe283da09ed1b2a07eabfc78d700af85a64bdc6 Mon Sep 17 00:00:00 2001
+From: zack lin <chickentornado@gmail.com>
+Date: Sun, 22 Mar 2026 14:55:14 +0800
+Subject: [PATCH] [ActiveAE] Fix math errors in sync delay and timestamp
+ calculations
+
+Fix issues where negative timing values were accidentally turned into
+massive positive numbers. This happened because the code mixed different
+types of numbers (signed and unsigned) during sync calculations.
+
+By using 64-bit signed numbers (int64_t), we prevent these "sign flip"
+errors and stop numbers overflow. This keeps sync accurate during
+seeks and tempo changes.
+
+Upstream-Status: Backport [https://github.com/xbmc/xbmc/commit/7fe283da09ed1b2a07eabfc78d700af85a64bdc6]
+Context refreshed for Kodi 21.0.
+---
+diff --git a/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAE.cpp b/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAE.cpp
+--- a/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAE.cpp
++++ b/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAE.cpp
+@@ -76,7 +76,7 @@
+   std::unique_lock<CCriticalSection> lock(m_lock);
+   status = m_sinkDelay;
+   if (m_pcmOutput)
+-    status.delay += (double)m_bufferedSamples / m_sinkSampleRate;
++    status.delay += static_cast<double>(m_bufferedSamples) / m_sinkSampleRate;
+   else
+     status.delay +=
+         static_cast<double>(m_bufferedSamples) * m_sinkFormat.m_streamInfo.GetDuration() / 1000;
+@@ -148,7 +148,7 @@
+   status = m_sinkDelay;
+   status.delay += static_cast<double>(m_sinkLatency);
+   if (m_pcmOutput)
+-    status.delay += (double)m_bufferedSamples / m_sinkSampleRate;
++    status.delay += static_cast<double>(m_bufferedSamples) / m_sinkSampleRate;
+   else
+     status.delay +=
+         static_cast<double>(m_bufferedSamples) * m_sinkFormat.m_streamInfo.GetDuration() / 1000;
+@@ -179,7 +179,7 @@
+   AEDelayStatus status;
+   status = m_sinkDelay;
+   if (m_pcmOutput)
+-    status.delay += (double)m_bufferedSamples / m_sinkSampleRate;
++    status.delay += static_cast<double>(m_bufferedSamples) / m_sinkSampleRate;
+   else
+     status.delay +=
+         static_cast<double>(m_bufferedSamples) * m_sinkFormat.m_streamInfo.GetDuration() / 1000;
+@@ -244,7 +244,8 @@
+   if (m_pcmOutput)
+     return static_cast<float>(m_bufferedSamples) / m_sinkSampleRate;
+   else
+-    return static_cast<float>(m_bufferedSamples * m_sinkFormat.m_streamInfo.GetDuration()) / 1000;
++    return static_cast<float>(static_cast<double>(m_bufferedSamples) *
++                              m_sinkFormat.m_streamInfo.GetDuration() / 1000.0);
+ }
+ 
+ void CEngineStats::SetSuspended(bool state)
+diff --git a/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAEBuffer.cpp b/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAEBuffer.cpp
+--- a/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAEBuffer.cpp
++++ b/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAEBuffer.cpp
+@@ -299,14 +299,15 @@
+         }
+ 
+         // pts of last sample we added to the buffer
+-        m_lastSamplePts +=
+-            (in->pkt->nb_samples - in->pkt_start_offset) * 1000 / in->pkt->config.sample_rate;
++        m_lastSamplePts += static_cast<int64_t>(in->pkt->nb_samples - in->pkt_start_offset) * 1000 /
++                           in->pkt->config.sample_rate;
+       }
+ 
+       // calculate pts for last sample in m_procSample
+       int bufferedSamples = m_resampler->GetBufferedSamples();
+       m_procSample->pkt_start_offset = m_procSample->pkt->nb_samples;
+-      m_procSample->timestamp = m_lastSamplePts - bufferedSamples * 1000 / m_format.m_sampleRate;
++      m_procSample->timestamp =
++          m_lastSamplePts - static_cast<int64_t>(bufferedSamples) * 1000 / m_format.m_sampleRate;
+ 
+       if ((m_drain || m_changeResampler) && m_empty)
+       {
+@@ -562,13 +563,15 @@
+           in->pkt_start_offset = 0;
+ 
+         // pts of last sample we added to the buffer
+-        m_lastSamplePts += (in->pkt->nb_samples-in->pkt_start_offset) * 1000 / m_format.m_sampleRate;
++        m_lastSamplePts += static_cast<int64_t>(in->pkt->nb_samples - in->pkt_start_offset) * 1000 /
++                           m_format.m_sampleRate;
+       }
+ 
+       // calculate pts for last sample in m_procSample
+       int bufferedSamples = m_pTempoFilter->GetBufferedSamples();
+       m_procSample->pkt_start_offset = m_procSample->pkt->nb_samples;
+-      m_procSample->timestamp = m_lastSamplePts - bufferedSamples * 1000 / m_format.m_sampleRate;
++      m_procSample->timestamp =
++          m_lastSamplePts - static_cast<int64_t>(bufferedSamples) * 1000 / m_format.m_sampleRate;
+ 
+       if ((m_drain || m_changeFilter) && m_empty)
+       {

@@ -9,3 +9,4 @@ FILESEXTRAPATHS:prepend := "${THISDIR}/files:"
 # Retry atomic DRM while the TV brings up its HDMI input, instead of falling
 # back to legacy DRM (no picture on the ROCK 2F)
 SRC_URI += "file://0001-windowing-gbm-retry-atomic-DRM-until-a-connector-is-found.patch"
+SRC_URI += "file://0002-activeae-keep-buffer-delay-signed.patch"
